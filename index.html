@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang='en'><head><meta charset='utf-8'>
+<meta name='viewport' content='width=device-width,initial-scale=1'>
+<title>Chess</title>
+<style>
+body{margin:0;background:#161512;color:#eee;font-family:-apple-system,system-ui,sans-serif;text-align:center}
+button{background:#7fa650;color:#fff;border:0;border-radius:10px;padding:12px 18px;font-size:16px;margin:6px}
+button.red{background:#b33}
+#board{display:grid;grid-template-columns:repeat(8,1fr);width:min(96vw,480px);aspect-ratio:1;margin:10px auto;border-radius:6px;overflow:hidden}
+.sq{display:flex;align-items:center;justify-content:center;font-size:min(10vw,52px);position:relative;user-select:none;-webkit-user-select:none}
+.l{background:#f0d9b5}.d{background:#b58863}
+.w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 0 3px #000}
+.b{color:#111;text-shadow:0 0 2px #fff}
+.sel{box-shadow:inset 0 0 0 4px #4aa3ff}
+.last{box-shadow:inset 0 0 0 100px rgba(255,235,59,.35)}
+.hint::after{content:'';width:28%;height:28%;border-radius:50%;background:rgba(0,0,0,.3);position:absolute}
+#info{min-height:28px;font-size:17px;margin:8px}
+</style></head><body>
+<h2>Chess</h2>
+<div id='auth'></div>
+<div id='info'></div>
+<div id='board'></div>
+<div id='actions'></div>
+<script type='module'>
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js';
+import { getFirestore, doc, setDoc, getDoc, updateDoc, onSnapshot, serverTimestamp } from 'https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js';
+import { Chess } from 'https://cdn.jsdelivr.net/npm/chess.js@1.0.0/+esm';
+
+const app = initializeApp({
+  apiKey: 'AIzaSyBEcujA43SJcKL4LzOX3zzxGsOctebuK-0',
+  authDomain: 'chessforever-43975.firebaseapp.com',
+  projectId: 'chessforever-43975',
+  storageBucket: 'chessforever-43975.firebasestorage.app',
+  messagingSenderId: '946425184492',
+  appId: '1:946425184492:web:5492051de71356bfe625c9'
+});
+const auth = getAuth(app), db = getFirestore(app);
+const G = { k:'♚', q:'♛', r:'♜', b:'♝', n:'♞', p:'♟︎' };
+const $ = id => document.getElementById(id);
+let user = null, game = null, unsub = null, sel = null;
+let gid = new URLSearchParams(location.search).get('game');
+const chess = new Chess();
+
+function head() {
+  if (user) {
+    $('auth').innerHTML = `<div>${user.displayName} <button id='out' class='red'>Sign out</button></div>`;
+    $('out').onclick = () => signOut(auth);
+  } else {
+    $('auth').innerHTML = `<button id='in'>Sign in with Google</button>`;
+    $('in').onclick = () => signInWithPopup(auth, new GoogleAuthProvider());
+  }
+}
+
+onAuthStateChanged(auth, async u => {
+  user = u; head();
+  if (!u) {
+    if (unsub) unsub();
+    $('info').textContent = 'Sign in to play';
+    $('board').innerHTML = ''; $('actions').innerHTML = '';
+    return;
+  }
+  if (gid) await join(gid); else menu();
+});
+
+function menu() {
+  $('info').textContent = '';
+  $('board').innerHTML = '';
+  $('actions').innerHTML = `<button id='new'>New game</button>`;
+  $('new').onclick = newGame;
+}
+
+async function join(id) {
+  const ref = doc(db, 'games', id);
+  const s = await getDoc(ref);
+  if (!s.exists()) { gid = null; menu(); $('info').textContent = 'Game not found'; return; }
+  const d = s.data();
+  if (!d.black && d.white !== user.uid) {
+    await updateDoc(ref, { black: user.uid, blackName: user.displayName });
+  }
+  watch(id);
+}
+
+async function newGame() {
+  const id = Math.random().toString(36).slice(2, 8);
+  await setDoc(doc(db, 'games', id), {
+    white: user.uid, whiteName: user.displayName,
+    black: null, blackName: '',
+    fen: new Chess().fen(), over: '', last: null,
+    created: serverTimestamp()
+  });
+  gid = id;
+  history.replaceState(null, '', '?game=' + id);
+  watch(id);
+}
+
+function watch(id) {
+  if (unsub) unsub();
+  unsub = onSnapshot(doc(db, 'games', id), s => { game = s.data(); draw(); });
+}
+
+function draw() {
+  chess.load(game.fen);
+  const me = game.white === user.uid ? 'w' : game.black === user.uid ? 'b' : null;
+  const flip = me === 'b';
+  const targets = sel ? chess.moves({ square: sel, verbose: true }).map(m => m.to) : [];
+  let h = '';
+  for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) {
+    const f = flip ? 7 - c : c, k = flip ? r : 7 - r;
+    const sq = 'abcdefgh'[f] + (k + 1);
+    const p = chess.get(sq);
+    const cls = ['sq', (f + k) % 2 ? 'l' : 'd'];
+    if (sq === sel) cls.push('sel');
+    if (targets.includes(sq)) cls.push('hint');
+    if (game.last && game.last.includes(sq)) cls.push('last');
+    h += `<div class='${cls.join(' ')}' data-s='${sq}'>${p ? `<span class='${p.color}'>${G[p.type]}</span>` : ''}</div>`;
+  }
+  $('board').innerHTML = h;
+  $('board').onclick = e => {
+    const el = e.target.closest('.sq');
+    if (el) tap(el.dataset.s, me);
+  };
+  let t;
+  if (game.over) t = game.over;
+  else if (!game.black) t = 'Waiting for opponent. Tap Invite.';
+  else if (!me) t = 'You are watching';
+  else t = (chess.turn() === me ? 'Your turn' : 'Opponent turn') + (chess.inCheck() ? ' - Check!' : '');
+  $('info').textContent = (game.whiteName || 'White') + ' vs ' + (game.blackName || '...') + ' | ' + t;
+  $('actions').innerHTML = `<button id='share'>Invite</button>` +
+    (me && game.black && !game.over ? `<button id='res' class='red'>Resign</button>` : '') +
+    `<button id='new'>New game</button>`;
+  $('share').onclick = share;
+  if ($('res')) $('res').onclick = () => resign(me);
+  $('new').onclick = newGame;
+}
+
+function tap(sq, me) {
+  if (!me || game.over || !game.black || chess.turn() !== me) return;
+  const p = chess.get(sq);
+  const targets = sel ? chess.moves({ square: sel, verbose: true }).map(m => m.to) : [];
+  if (sel && targets.includes(sq)) { move(sel, sq); return; }
+  sel = (p && p.color === me) ? sq : null;
+  draw();
+}
+
+async function move(from, to) {
+  chess.move({ from, to, promotion: 'q' });
+  const u = { fen: chess.fen(), last: [from, to] };
+  if (chess.isCheckmate()) u.over = 'Checkmate - ' + (chess.turn() === 'w' ? 'Black' : 'White') + ' wins';
+  else if (chess.isDraw()) u.over = 'Draw';
+  sel = null;
+  await updateDoc(doc(db, 'games', gid), u);
+}
+
+async function resign(me) {
+  await updateDoc(doc(db, 'games', gid), { over: (me === 'w' ? 'Black' : 'White') + ' wins by resignation' });
+}
+
+function share() {
+  const link = location.origin + location.pathname + '?game=' + gid;
+  if (navigator.share) navigator.share({ title: 'Chess', text: 'Play chess with me', url: link });
+  else { navigator.clipboard.writeText(link); alert('Link copied'); }
+}
+</script>
+</body></html>
